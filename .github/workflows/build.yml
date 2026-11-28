@@ -1,0 +1,17 @@
+name: build
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: build.bat
+      - name: SHA256
+        shell: pwsh
+        run: (Get-FileHash dist\NaTrainer.exe -Algorithm SHA256).Hash | Tee-Object dist\NaTrainer.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NaTrainer
+          path: dist/

@@ -1,0 +1,6 @@
+dist/
+tests/*.exe
+tests/*.log
+tests/f1
+tests/f2
+node_modules/
