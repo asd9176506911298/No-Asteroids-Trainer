@@ -212,7 +212,7 @@ namespace NaTrainer
             connected = ok; dot.ForeColor = ok ? Theme.Good : Theme.Bad;
             if (ok) statusLbl.Text = Strings.S("on");
             else if (lastError == "game-not-running") statusLbl.Text = Strings.S("waiting");
-            else if (lastError == "" || fails <= 6) statusLbl.Text = Strings.S("connecting");   // the game needs a moment after start
+            else if (lastError == "" || fails <= 6 || lastError.IndexOf("no game window", StringComparison.Ordinal) >= 0) statusLbl.Text = Strings.S("connecting");   // the game needs a moment after start
             else statusLbl.Text = Strings.S("err") + Shorten(lastError);
             if (!ok) info.Text = "";
             foreach (Control c in new Control[] { cLive, cMoney, cTime, cUpg, cTools, cStats }) c.Enabled = ok;

@@ -4,10 +4,14 @@
 (async () => {
   const K = Symbol.for('na.trainer');
   if (globalThis[K]) return 'ready';
-  const { BrowserWindow } = process.mainModule.require('electron');
-  const wins = BrowserWindow.getAllWindows().filter(w => !w.isDestroyed() && !/^devtools:/i.test(w.webContents.getURL()));
-  if (!wins.length) throw new Error('no game window yet');
-  const dbg = wins[0].webContents.debugger;
+  const el = process.mainModule.require('electron');
+  const bad = c => !c || (c.isDestroyed && c.isDestroyed()) || /^devtools:/i.test(c.getURL());
+  // Prefer real windows; fall back to any web contents (BrowserView / hidden / not-yet-listed windows).
+  let wcs = el.BrowserWindow.getAllWindows().map(w => w.webContents).filter(c => !bad(c));
+  if (!wcs.length) wcs = el.webContents.getAllWebContents().filter(c => !bad(c) && (!c.getType || c.getType() !== 'webview') && !/^(about:blank)?$/.test(c.getURL()));
+  if (!wcs.length) throw new Error('no game window yet (' + el.webContents.getAllWebContents().map(c => (c.getType ? c.getType() : '?') + ':' + c.getURL().slice(0, 60)).join(' | ') + ')');
+  const wc0 = wcs[0];
+  const dbg = wc0.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   const send = (m, p) => dbg.sendCommand(m, p || {});
   const A = { inst: null, tools: null, send, last: '' };
@@ -184,8 +188,8 @@
   };
 
   A.devtools = () => {
-    const w = wins[0]; if (w.isDestroyed()) return 'gone';
-    w.webContents.openDevTools({ mode: 'detach' }); return 'ok';
+    if (wc0.isDestroyed && wc0.isDestroyed()) return 'gone';
+    wc0.openDevTools({ mode: 'detach' }); return 'ok';
   };
 
   A.detach = async () => {
