@@ -28,6 +28,8 @@ namespace NaTrainer
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 1500 };
         volatile bool busy, closing, wantOxy, wantThr, wantSpeed, uiTimeInit, uiToolsLoaded;
         int fails;
+        string diagBase = ""; DateTime busySince;
+        readonly System.Windows.Forms.Timer beat = new System.Windows.Forms.Timer { Interval = 500 };
         double speedVal = 2.0;
         Label title, statusLbl, dot, info, noteLbl;
         TextBox diag;
@@ -144,7 +146,7 @@ namespace NaTrainer
 
             noteLbl = new Label { Location = new Point(450, 552), Size = new Size(436, 56), ForeColor = Theme.Muted };
             diag = new TextBox { Location = new Point(450, 612), Size = new Size(436, 70), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.Card, ForeColor = Theme.Muted, BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 8.5f) };
-            freeLink = new LinkLabel { AutoSize = true, MaximumSize = new Size(864, 0), Location = new Point(18, 692), ForeColor = Theme.Muted, LinkColor = Theme.Accent, ActiveLinkColor = Color.White, VisitedLinkColor = Theme.Accent, LinkBehavior = LinkBehavior.HoverUnderline };
+            freeLink = new LinkLabel { UseMnemonic = false, AutoSize = true, MaximumSize = new Size(864, 0), Location = new Point(18, 692), ForeColor = Theme.Muted, LinkColor = Theme.Accent, ActiveLinkColor = Color.White, VisitedLinkColor = Theme.Accent, LinkBehavior = LinkBehavior.HoverUnderline };
             freeLink.LinkClicked += delegate { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(RepoUrl) { UseShellExecute = true }); } catch (Exception) { } };
             Controls.AddRange(new Control[] { title, lang, dot, statusLbl, info, cLive, cMoney, cTime, cUpg, cTools, cStats, noteLbl, diag, freeLink });
 
@@ -155,6 +157,14 @@ namespace NaTrainer
 
             LoadHotkeys(); ApplyText(); SetStatus(false);
             poll.Tick += delegate { Poll(); }; poll.Start();
+            beat.Tick += delegate
+            {
+                if (closing) return;
+                double age = (DateTime.Now - core.StageAt).TotalSeconds;
+                if (busy && (DateTime.Now - busySince).TotalSeconds > 25) { core.ForceReset(); busy = false; }   // a hung attempt: abort it and start over
+                diag.Text = diagBase + "\r\n[" + DateTime.Now.ToString("HH:mm:ss") + "] stage=" + core.Stage + " (" + (int)age + "s)" + (busy ? " busy " + (int)(DateTime.Now - busySince).TotalSeconds + "s" : "");
+            };
+            beat.Start();
         }
 
         // ---------- small UI helpers ----------
@@ -212,7 +222,8 @@ namespace NaTrainer
             connected = ok; dot.ForeColor = ok ? Theme.Good : Theme.Bad;
             if (ok) statusLbl.Text = Strings.S("on");
             else if (lastError == "game-not-running") statusLbl.Text = Strings.S("waiting");
-            else if (lastError == "" || fails <= 6 || lastError.IndexOf("no game window", StringComparison.Ordinal) >= 0) statusLbl.Text = Strings.S("connecting");   // the game needs a moment after start
+            else if (lastError.IndexOf("not found (", StringComparison.Ordinal) >= 0 || lastError.StartsWith("scanning", StringComparison.Ordinal)) statusLbl.Text = Strings.S("loadsave");
+            else if (lastError == "" || fails <= 6 || lastError.IndexOf("no game window", StringComparison.Ordinal) >= 0 || lastError.StartsWith("scanning", StringComparison.Ordinal)) statusLbl.Text = Strings.S("connecting");   // the game needs a moment after start
             else statusLbl.Text = Strings.S("err") + Shorten(lastError);
             if (!ok) info.Text = "";
             foreach (Control c in new Control[] { cLive, cMoney, cTime, cUpg, cTools, cStats }) c.Enabled = ok;
@@ -223,11 +234,12 @@ namespace NaTrainer
         // ---------- connection loop ----------
         void Poll()
         {
-            if (busy || closing) return; busy = true;
+            if (busy || closing) return; busy = true; busySince = DateTime.Now;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
+                    if (core.Ready && !core.PidAlive()) core.Ready = false;   // the game was closed: drop the old session
                     if (!core.Ready) { lastError = core.Connect() ?? ""; }
                     GameStatus st = core.Ready ? core.Status() : null;
                     if (st != null && !st.Ok) lastError = st.Error ?? "status failed";
@@ -238,13 +250,14 @@ namespace NaTrainer
                         if (wantThr && !st.Charges) core.Run("flag", "charges", true);
                         if (wantSpeed && Math.Abs(st.Speed - speedVal) > 0.001) core.Run("speed", speedVal);
                     }
-                    string d = "pid=" + core.Pid + "  ready=" + core.Ready + "  error=" + lastError + (st != null && st.Ok ? "  phase=" + st.Phase + " rev=" + st.Rev : "");
+                    string d = DateTime.Now.ToString("HH:mm:ss") + "  pid=" + core.Pid + "  ready=" + core.Ready + "  error=" + lastError + (st != null && st.Ok ? "  phase=" + st.Phase + " rev=" + st.Rev : "");
                     if (closing) return;
                     BeginInvoke((Action)(delegate
                     {
                         bool ok = st != null && st.Ok;
+                        poll.Interval = ok ? 1500 : 600;   // reconnect quickly, relax once connected
                         if (!ok) core.Ready = false;
-                        SetStatus(ok); diag.Text = d;
+                        SetStatus(ok); diagBase = d; diag.Text = d;
                         if (ok)
                         {
                             double mins = (420 + st.Elapsed / 25.0 * 60.0) % 1440.0;
@@ -283,8 +296,15 @@ namespace NaTrainer
             if (!core.Ready) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                var r = core.Run("tools.list");
-                object ok; if (!r.TryGetValue("ok", out ok) || !(ok is bool) || !(bool)ok) return;
+                Dictionary<string, object> r = null; object ok = null;
+                for (int t = 0; t < 40 && !closing; t++)      // the tool table is found in the background; wait for it
+                {
+                    r = core.Run("tools.list");
+                    if (r.TryGetValue("ok", out ok) && ok is bool && (bool)ok) break;
+                    object er; if (!r.TryGetValue("err", out er) || !(er is string) || !((string)er).StartsWith("scanning", StringComparison.Ordinal)) break;
+                    Thread.Sleep(500);
+                }
+                if (r == null || !r.TryGetValue("ok", out ok) || !(ok is bool) || !(bool)ok) { uiToolsLoaded = false; return; }
                 var arr = r["v"] as object[]; if (arr == null) { var al = r["v"] as ArrayList; if (al != null) arr = al.ToArray(); }
                 if (arr == null) return;
                 var map = new Dictionary<string, double[]>();

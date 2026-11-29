@@ -21,24 +21,31 @@ namespace NaTrainer
         /// <summary>PID of the Electron main process (the one without --type=), or 0.</summary>
         public static int FindMainPid()
         {
-            try
-            {
-                using (var s = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='" + ExeName + "'"))
-                    foreach (ManagementObject o in s.Get())
-                    {
-                        var cl = o["CommandLine"] as string ?? "";
-                        if (cl.IndexOf("--type=", StringComparison.Ordinal) < 0) return Convert.ToInt32(o["ProcessId"]);
-                    }
-            }
-            catch (Exception) { }
-            // Fallback when WMI is unavailable: the main process is the one that owns the game window.
+            // Fast path (no WMI): the main process is the one that owns the game window.
             try
             {
                 foreach (var p in Process.GetProcessesByName(System.IO.Path.GetFileNameWithoutExtension(ExeName)))
-                    if (p.MainWindowHandle != IntPtr.Zero) return p.Id;
+                    if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero) return p.Id;
             }
             catch (Exception) { }
-            return 0;
+            // No window yet (game still starting): ask WMI for the process without --type=, but never wait more than 3 s.
+            int found = 0;
+            var t = new System.Threading.Thread(delegate ()
+            {
+                try
+                {
+                    using (var s = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='" + ExeName + "'"))
+                        foreach (ManagementObject o in s.Get())
+                        {
+                            var cl = o["CommandLine"] as string ?? "";
+                            if (cl.IndexOf("--type=", StringComparison.Ordinal) < 0) { found = Convert.ToInt32(o["ProcessId"]); return; }
+                        }
+                }
+                catch (Exception) { }
+            });
+            t.IsBackground = true; t.Start();
+            if (!t.Join(3000)) return 0;
+            return found;
         }
 
         /// <summary>Asks the running game to open its Node inspector on 127.0.0.1:9229 (does not touch any game file).</summary>

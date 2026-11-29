@@ -13,8 +13,13 @@
   const wc0 = wcs[0];
   const dbg = wc0.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
-  const send = (m, p) => dbg.sendCommand(m, p || {});
-  const A = { inst: null, tools: null, send, last: '' };
+  // every CDP call gets a timeout, so a busy / reloading page can never leave us hanging forever
+  const send = (m, p, ms) => { let to; return Promise.race([dbg.sendCommand(m, p || {}), new Promise((_, rej) => { to = setTimeout(() => rej(new Error('cdp timeout: ' + m)), ms || 10000); })]).finally(() => clearTimeout(to)); };
+  const A = { inst: null, tools: null, send, last: '', gen: 0, pend: {}, prog: '' };
+  // page (re)loaded: everything we found is stale, and a running scan must stop
+  if (typeof dbg.on === 'function') dbg.on('message', (ev, method) => {
+    if (method === 'Runtime.executionContextsCleared' || method === 'Page.frameNavigated') { A.gen++; A.inst = null; A.tools = null; A.pend = {}; A.prog = ''; }
+  });
 
   // ---- Functions below run INSIDE the game page. For GAME ops `this` is the game object. ----
   const OPS = {
@@ -135,31 +140,45 @@
   // Walk the closure scopes of window/document event listeners (they reach the bundle's module scope) and return the
   // objectId of the first variable whose value passes the shape test.
   async function scan(shapeDecl, wantArray) {
+    const g = A.gen, t0 = Date.now();
     await send('Runtime.enable');
     const lst = await send('Runtime.evaluate', {
       expression: '(()=>{var a=[],t=[window,document];for(var i=0;i<t.length;i++){var o=getEventListeners(t[i]);for(var k in o)for(var j=0;j<o[k].length;j++)a.push(o[k][j].listener)}return a})()',
       includeCommandLineAPI: true, objectGroup: 'na' });
     if (!lst.result || !lst.result.objectId) return null;
-    const props = await send('Runtime.getProperties', { objectId: lst.result.objectId, ownProperties: true });
-    const seen = new Set(); let nL = 0, nS = 0, nO = 0;
+    const props = await send('Runtime.getProperties', { objectId: lst.result.objectId, ownProperties: true }, 20000);
+    const seen = new Set(); let nL = 0, nS = 0, nO = 0, step = '';
+    const prog = () => { A.prog = 'listener ' + nL + '/' + props.result.length + ', scopes ' + nS + ', objects ' + nO + ' ' + step + ', ' + Math.round((Date.now() - t0) / 1000) + 's'; };
+    // one call tests a whole batch of candidate objects (a bundle scope holds thousands of variables; one round trip each is far too slow)
+    const BATCH = 150;
+    const batchFn = 'function(){var f=' + shapeDecl + ';for(var i=0;i<arguments.length;i++){try{if(f.call(arguments[i])===true)return i}catch(e){}}return -1}';
     for (const p of props.result) {
       if (!/^\d+$/.test(p.name) || !p.value || !p.value.objectId) continue;
-      nL++;
+      nL++; if (A.gen !== g) return null; step = 'scopes'; prog();
       const fp = await send('Runtime.getProperties', { objectId: p.value.objectId, ownProperties: true });
       const sc = (fp.internalProperties || []).find(x => x.name === '[[Scopes]]');
       if (!sc) continue;
       const sp = await send('Runtime.getProperties', { objectId: sc.value.objectId, ownProperties: true });
       for (const e of sp.result) {
         if (!/^\d+$/.test(e.name) || !e.value || /^Global/.test(e.value.description || '')) continue;
-        const key = e.value.description + '|' + (e.value.objectId || '');
-        if (seen.has(key)) continue; seen.add(key); nS++;
-        const vars = await send('Runtime.getProperties', { objectId: e.value.objectId, ownProperties: true });
+        step = 'vars'; prog();
+        const vars = await send('Runtime.getProperties', { objectId: e.value.objectId, ownProperties: true }, 20000);
+        // the same scope is reachable from many listeners: skip it when its variable names were already tested
+        const sig = vars.result.map(v => v.name).join(',');
+        if (seen.has(sig)) continue; seen.add(sig); nS++;
+        const cands = [];
         for (const v of vars.result) {
           if (!v.value || v.value.type !== 'object' || !v.value.objectId) continue;
           if (wantArray ? v.value.subtype !== 'array' : !!v.value.subtype) continue;
-          nO++;
-          const ok = await send('Runtime.callFunctionOn', { objectId: v.value.objectId, functionDeclaration: shapeDecl, returnByValue: true });
-          if (ok.result && ok.result.value === true) return v.value.objectId;
+          cands.push(v.value.objectId);
+        }
+        for (let i = 0; i < cands.length; i += BATCH) {
+          if (A.gen !== g) return null;
+          const chunk = cands.slice(i, i + BATCH); nO += chunk.length; step = 'test'; prog();
+          const r = await send('Runtime.callFunctionOn', { objectId: chunk[0], functionDeclaration: batchFn,
+            arguments: chunk.map(id => ({ objectId: id })), returnByValue: true }, 20000);
+          const idx = r.result && r.result.value;
+          if (typeof idx === 'number' && idx >= 0) return chunk[idx];
         }
       }
     }
@@ -173,8 +192,20 @@
     const isTool = name.indexOf('tools.') === 0, fn = isTool ? TOPS[name.slice(6)] : OPS[name];
     for (let attempt = 0; attempt < 2; attempt++) {
       const slot = isTool ? 'tools' : 'inst';
-      if (!A[slot]) A[slot] = await scan(isTool ? TOOL_SHAPE : GAME_SHAPE, isTool);
-      if (!A[slot]) return JSON.stringify({ ok: false, err: (isTool ? 'tool table' : 'game object') + ' not found (' + A.last + ')' });
+      if (!A[slot]) {
+        // The scan can take a while on a slow machine. Run it in the background ONCE and answer 'scanning' meanwhile,
+        // so the trainer never times out and never starts a second scan on top of the first.
+        if (!A.pend[slot]) {
+          const g = A.gen; A.miss = '';
+          const pr = scan(isTool ? TOOL_SHAPE : GAME_SHAPE, isTool)
+            .then(id => { if (A.gen !== g) return; A[slot] = id; A.miss = id ? '' : (isTool ? 'tool table' : 'game object') + ' not found (' + A.last + ')'; })
+            .catch(e => { if (A.gen === g) A.miss = 'scan failed: ' + String(e && e.message || e); })
+            .then(() => { if (A.gen === g) A.pend[slot] = null; });
+          A.pend[slot] = pr;
+        }
+        if (A.pend[slot]) return JSON.stringify({ ok: false, err: 'scanning ' + A.prog });
+        if (!A[slot]) return JSON.stringify({ ok: false, err: A.miss || 'not found' });
+      }
       let r;
       try {
         r = await send('Runtime.callFunctionOn', { objectId: A[slot], functionDeclaration: fn.toString(),

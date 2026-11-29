@@ -19,6 +19,10 @@ namespace NaTrainer
         readonly InspectorClient cli = new InspectorClient();
         readonly object gate = new object();
         public int Pid; public bool Ready;
+        public volatile string Stage = "idle"; public DateTime StageAt = DateTime.Now;
+        void St(string s) { Stage = s; StageAt = DateTime.Now; }
+        /// <summary>Called by the UI watchdog when a connection attempt hangs: abort the socket so blocked calls fail.</summary>
+        public void ForceReset() { Ready = false; try { cli.Dispose(); } catch (Exception) { } }
         public int[] Ports = { 9229, 9230, 9231, 9232 };
         public bool SkipEnable;            // tests: inspector is already open
 
@@ -38,24 +42,25 @@ namespace NaTrainer
                 Ready = false;
                 if (!SkipEnable)
                 {
+                    St("find-game");
                     Pid = Native.FindMainPid();
                     if (Pid == 0) return "game-not-running";
                 }
-                string url = null;
-                foreach (var p in Ports) { url = InspectorClient.FindTarget(p); if (url != null) break; }
-                if (url == null && !SkipEnable)
+                string url = null; bool foreign = false;
+                for (int i = 0; i < 60 && url == null; i++)
                 {
-                    var err = Native.EnableInspector(Pid);
-                    if (err != null) return err;
-                    for (int i = 0; i < 20 && url == null; i++)
+                    if (i == 0) url = FindOwn(ref foreign);
+                    else
                     {
-                        Thread.Sleep(250);
-                        foreach (var p in Ports) { url = InspectorClient.FindTarget(p); if (url != null) break; }
+                        if ((i == 1 || i % 15 == 0) && !SkipEnable) { St("enable-inspector"); var err = Native.EnableInspector(Pid); if (err != null) return err; }
+                        Thread.Sleep(200); url = FindOwn(ref foreign);
                     }
+                    if (i == 0 && url != null) break;
                 }
-                if (url == null) return "inspector-not-found";
+                if (url == null) return foreign ? "port-busy: another program is using the debug port 9229 (close it, e.g. another trainer / node / VS Code debugger)" : "inspector-not-found";
                 try
                 {
+                    St("connect-agent");
                     cli.Connect(url);
                     try { cli.Send("Runtime.enable", null, 4000); } catch (Exception) { }
                     string last = null;
@@ -72,8 +77,30 @@ namespace NaTrainer
                     if (last != null) { cli.Dispose(); return last; }
                 }
                 catch (Exception e) { cli.Dispose(); return Msg(e); }
-                Ready = true; return null;
+                Ready = true; St("connected"); return null;
             }
+        }
+
+        /// <summary>Find an inspector that belongs to the GAME process (another program may own 9229).</summary>
+        string FindOwn(ref bool foreign)
+        {
+            St("find-inspector");
+            foreach (var p in Ports)
+            {
+                var u = InspectorClient.FindTarget(p);
+                if (u == null) continue;
+                if (Pid == 0) return u;
+                try
+                {
+                    cli.Connect(u);
+                    var got = cli.Eval("String(process.pid)", 4000);
+                    cli.Dispose();
+                    int gp; if (got != null && int.TryParse(got.Trim('"'), out gp) && gp == Pid) return u;
+                    foreign = true;
+                }
+                catch (Exception) { try { cli.Dispose(); } catch (Exception) { } }
+            }
+            return null;
         }
 
         /// <summary>Run a named operation in the game; returns the raw JSON of its value (or null + error).</summary>
@@ -84,6 +111,7 @@ namespace NaTrainer
                 if (!Ready || !cli.Connected) { Ready = false; return Fail("not-connected"); }
                 try
                 {
+                    St("run:" + op);
                     var expr = "globalThis[Symbol.for('na.trainer')].run(" + InspectorClient.Json(op) + "," + InspectorClient.Json(args) + ")";
                     var s = cli.Eval(expr, 15000);
                     var d = new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(s) as Dictionary<string, object>;
@@ -98,6 +126,12 @@ namespace NaTrainer
             var ae = e as AggregateException;
             while (ae != null && ae.InnerException != null) { e = ae.InnerException; ae = e as AggregateException; }
             return e is OperationCanceledException ? "timeout" : e.Message;
+        }
+
+        public bool PidAlive()
+        {
+            if (Pid == 0) return true;
+            try { var p = System.Diagnostics.Process.GetProcessById(Pid); return !p.HasExited; } catch (Exception) { return false; }
         }
 
         public string OpenDevTools()

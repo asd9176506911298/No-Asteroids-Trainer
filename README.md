@@ -31,8 +31,9 @@ This is meant for **single-player** fun: skipping grind, trying builds, recoveri
 ## Use
 
 1. Download `NaTrainer.exe` from [Releases](../../releases), or build it yourself (below).
-2. Start the game from Steam and run `NaTrainer.exe`, in either order. It says *Waiting for the game…* and connects by itself; it can take a few seconds after the game starts.
-3. When the dot turns green, use the switches and buttons.
+2. **Recommended order:** start the game from Steam, load your save and get into the game, **then** run `NaTrainer.exe`. This connects fastest.
+3. Running the trainer first also works: it says *Waiting for the game…* and connects by itself. It will show *Connected to the game, waiting for it to finish loading* until you have loaded a save. On a slow PC or a virtual machine this can take 30 seconds or more.
+4. When the dot turns green, use the switches and buttons. If you close and restart the game, the trainer reconnects by itself.
 
 Requires Windows 10/11 (.NET Framework 4.x, already built in). Run it as the same Windows user as the game.
 

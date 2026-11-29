@@ -24,6 +24,12 @@ namespace NaTrainer
         {
             try
             {
+                // quick check that something listens on the port at all (a closed port must not cost seconds)
+                using (var tc = new System.Net.Sockets.TcpClient())
+                {
+                    var ar = tc.BeginConnect("127.0.0.1", port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(300) || !tc.Connected) return null;
+                }
                 var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/json/list");
                 req.Timeout = 1500; req.Proxy = null;
                 using (var resp = req.GetResponse())
@@ -56,6 +62,11 @@ namespace NaTrainer
             var msg = new Dictionary<string, object> { { "id", id }, { "method", method }, { "params", parameters ?? new Dictionary<string, object>() } };
             var bytes = Encoding.UTF8.GetBytes(json.Serialize(msg));
             var cts = new CancellationTokenSource(timeoutMs);
+            var sock = ws;
+            // hard watchdog: if the game dies, a pending receive may never return; aborting the socket forces it to fail
+            var guard = new Timer(delegate { try { sock.Abort(); } catch (Exception) { } }, null, timeoutMs + 1500, Timeout.Infinite);
+            try
+            {
             ws.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cts.Token).Wait(cts.Token);
             var buf = new byte[65536];
             while (true)
@@ -72,6 +83,8 @@ namespace NaTrainer
                 object rid;
                 if (d != null && d.TryGetValue("id", out rid) && Convert.ToInt32(rid) == id) return d;
             }
+            }
+            finally { guard.Dispose(); }
         }
 
         /// <summary>Runtime.evaluate in the game's main process; returns the string value of the expression.</summary>
