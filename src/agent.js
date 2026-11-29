@@ -27,7 +27,8 @@
       const s = this.state || {}, r = this.run, t = this[Symbol.for('na.t')], sp = window[Symbol.for('na.sp')];
       const el = s.shipTime && s.shipTime.elapsed;
       return { credits: s.credits, day: s.day, rev: s.rev, phase: this.phase, elapsed: el,
-               air: r && r.air, airMax: r && r.airMax, flags: (t && t.f) || {}, speed: sp ? sp.scale : 1 };
+               air: r && r.air, airMax: r && r.airMax, flags: (t && t.f) || {}, speed: sp ? sp.scale : 1,
+               found: t && t.found ? t.found.join(', ') : '', runKeys: (t && t.f && (t.f.jet || t.f.cargo) && r) ? Object.keys(r).filter(k => typeof r[k] === 'number' || (r[k] && typeof r[k] === 'object' && !Array.isArray(r[k]))).slice(0, 50).join(',') : '' };
     },
     setCredits: function (v) {
       v = Math.max(0, Math.min(1e12, Math.floor(+v) || 0));
@@ -52,11 +53,42 @@
     flag: function (name, on) {
       const K = Symbol.for('na.t'); let S = this[K];
       if (!S) {
-        S = this[K] = { f: {}, mx: {} }; const g = this;
+        S = this[K] = { f: {}, mx: {}, orig: {}, found: [], player: null };
+        const isP = o => o && typeof o === 'object' && typeof o.fuel === 'number' && typeof o.fuelMax === 'number' && typeof o.speedMul === 'number' && 'jetMode' in o;
+        S.findPlayer = root => {                       // look for the player object near the game object (bounded breadth-first walk)
+          const seen = new Set([root]); let q = [root], n = 0;
+          for (let d = 0; d < 3 && q.length; d++) {
+            const nq = [];
+            for (const o of q) {
+              let ks; try { ks = Object.keys(o); } catch (e) { continue; }
+              for (const k of ks) {
+                if (++n > 4000) return null;
+                let v; try { v = o[k]; } catch (e) { continue; }
+                if (!v || typeof v !== 'object' || seen.has(v)) continue;
+                if (isP(v)) return v;
+                seen.add(v); nq.push(v);
+              }
+            }
+            q = nq;
+          }
+          return null;
+        }; const g = this;
         S.h = setInterval(() => {
           try {
             const r = g.run, s = g.state, f = S.f;
             if (f.oxygen && r && typeof r.air === 'number' && typeof r.airMax === 'number' && r.air < r.airMax) r.air = r.airMax;
+            if (f.cargo && r && typeof r.cargoCap === 'number') {           // "Unlimited hold": only run.cargoCap (not holdCap = the ship row)
+              if (!S.orig.cargoCap && r.cargoCap < 900000) S.orig.cargoCap = [r, r.cargoCap];
+              if (r.cargoCap < 999999) r.cargoCap = 999999;
+            }
+            if (f.jet) {                                                     // "Infinite jetpack fuel": player.fuel = player.fuelMax
+              let P = S.player;
+              if (!P || typeof P.fuel !== 'number') P = S.player = S.findPlayer(g);
+              if (P && typeof P.fuelMax === 'number' && P.fuelMax > 0 && P.fuel < P.fuelMax) P.fuel = P.fuelMax;
+            }
+            S.found = [];
+            if (f.cargo && r && typeof r.cargoCap === 'number') S.found.push('run.cargoCap');
+            if (f.jet && S.player) S.found.push('player.fuel');
             if (f.charges && s) {
               for (const k of ['charges', 'shaped', 'quake', 'singularity']) {
                 const o = k === 'charges' ? s : s.gear;
@@ -68,6 +100,7 @@
         }, 50);
       }
       S.f[name] = !!on; if (name === 'charges') S.mx = {};
+      if (name === 'cargo' && !on && S.orig.cargoCap) { try { S.orig.cargoCap[0].cargoCap = S.orig.cargoCap[1]; } catch (e) {} S.orig = {}; }
       return S.f;
     },
     // Global game speed: scales the clock the game reads (performance.now and the rAF timestamp).
@@ -211,7 +244,10 @@
         r = await send('Runtime.callFunctionOn', { objectId: A[slot], functionDeclaration: fn.toString(),
                        arguments: (args || []).map(v => ({ value: v })), returnByValue: true });
       } catch (e) { r = { exceptionDetails: { text: String(e && e.message || e) } }; }
-      if (!r.exceptionDetails) return JSON.stringify({ ok: true, v: r.result.value });
+      if (!r.exceptionDetails) {
+        if (name === 'flag' && args && args[0] === 'jet' && args[1]) setTimeout(() => A.ensurePlayer(), 400);
+        return JSON.stringify({ ok: true, v: r.result.value });
+      }
       A[slot] = null;   // stale (page reloaded?) -> look it up again once
       A.lastErr = JSON.stringify(r.exceptionDetails).slice(0, 300);
     }
@@ -230,6 +266,21 @@
     delete globalThis[K];
     setTimeout(() => { try { process.mainModule.require('inspector').close(); } catch (e) {} }, 300);
     return 'bye';
+  };
+
+  // Fallback for the jetpack: if the player object is not reachable from the game object, find it by shape in the closure scopes.
+  const PLAYER_SHAPE = 'function(){return typeof this.fuel==="number"&&typeof this.fuelMax==="number"&&typeof this.speedMul==="number"&&"jetMode" in this}';
+  A.ensurePlayer = async () => {
+    try {
+      if (!A.inst || A.pend.player) return;
+      const has = await send('Runtime.callFunctionOn', { objectId: A.inst, returnByValue: true,
+        functionDeclaration: 'function(){var S=this[Symbol.for("na.t")];return !!(S&&S.player)}' });
+      if (has.result && has.result.value) return;
+      A.pend.player = true;
+      const id = await scan(PLAYER_SHAPE, false);
+      A.pend.player = false;
+      if (id) await send('Runtime.callFunctionOn', { objectId: A.inst, functionDeclaration: 'function(p){var S=this[Symbol.for("na.t")];if(S)S.player=p}', arguments: [{ objectId: id }], returnByValue: true });
+    } catch (e) { A.pend.player = false; }
   };
 
   globalThis[K] = A;

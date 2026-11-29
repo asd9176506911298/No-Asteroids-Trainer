@@ -11,7 +11,7 @@ namespace NaTrainer
     {
         public bool Ok; public string Error;
         public double Credits; public double Day; public string Phase; public double Rev; public double Elapsed; public double Speed = 1;
-        public bool Oxygen, Charges;
+        public bool Oxygen, Charges, Jet, Cargo; public string Found = "", RunKeys = "";
     }
 
     public class TrainerCore
@@ -154,11 +154,15 @@ namespace NaTrainer
             if (v == null) return st;
             st.Credits = Num(v, "credits"); st.Day = Num(v, "day"); st.Rev = Num(v, "rev"); st.Elapsed = Num(v, "elapsed"); st.Speed = v.ContainsKey("speed") ? Num(v, "speed") : 1;
             object ph; st.Phase = v.TryGetValue("phase", out ph) && ph != null ? ph.ToString() : "";
+            object fo; if (v.TryGetValue("found", out fo) && fo != null) st.Found = fo.ToString();
+            if (v.TryGetValue("runKeys", out fo) && fo != null) st.RunKeys = fo.ToString();
             object fl; if (v.TryGetValue("flags", out fl) && fl is Dictionary<string, object>)
             {
                 var f = (Dictionary<string, object>)fl; object a;
                 st.Oxygen = f.TryGetValue("oxygen", out a) && a is bool && (bool)a;
                 st.Charges = f.TryGetValue("charges", out a) && a is bool && (bool)a;
+                st.Jet = f.TryGetValue("jet", out a) && a is bool && (bool)a;
+                st.Cargo = f.TryGetValue("cargo", out a) && a is bool && (bool)a;
             }
             return st;
         }

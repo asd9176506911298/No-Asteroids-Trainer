@@ -26,7 +26,7 @@ namespace NaTrainer
     {
         readonly TrainerCore core = new TrainerCore();
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 1500 };
-        volatile bool busy, closing, wantOxy, wantThr, wantSpeed, uiTimeInit, uiToolsLoaded;
+        volatile bool busy, closing, wantOxy, wantThr, wantJet, wantCargo, wantSpeed, uiTimeInit, uiToolsLoaded;
         int fails;
         string diagBase = ""; DateTime busySince;
         readonly System.Windows.Forms.Timer beat = new System.Windows.Forms.Timer { Interval = 500 };
@@ -37,8 +37,8 @@ namespace NaTrainer
         const string RepoUrl = "https://github.com/asd9176506911298/No-Asteroids-Trainer";
         ComboBox lang, ore, toolSel;
         CardPanel cLive, cMoney, cTime, cUpg, cTools, cStats;
-        Label lOxy, lThr, lSpeed, lDay, lClock, lColon, lPower, lRate, lRadius, lReach;
-        ToggleSwitch tOxy, tThr, tSpeed;
+        Label lOxy, lThr, lJet, lCargo, lSpeed, lDay, lClock, lColon, lPower, lRate, lRadius, lReach;
+        ToggleSwitch tOxy, tThr, tJet, tCargo, tSpeed;
         NumericUpDown nSpeed, money, oreAmt, nDay, nHour, nMin, sPower, sRate, sRadius, sReach;
         FlatButton bSet, bAdd, bDay, bTime, bSkills, bToolUps, bGear, bGun, bAllTools, bApply, bResetOne, bResetAll, bReload, bDev;
         Label lDev;
@@ -60,7 +60,7 @@ namespace NaTrainer
         {
             Strings.Detect();
             var saved = ReadSetting("lang"); if (saved != null && Strings.Known(saved)) Strings.Lang = saved;   // remember the user's choice
-            Text = "No Asteroids Trainer"; ClientSize = new Size(900, 730); MinimumSize = Size; MaximizeBox = false;
+            Text = "No Asteroids Trainer"; ClientSize = new Size(900, 772); AutoScroll = true; MinimumSize = Size; MaximizeBox = false;
             FormBorderStyle = FormBorderStyle.FixedSingle; BackColor = Theme.Bg; ForeColor = Theme.Text; Font = new Font("Segoe UI", 9.5f);
             DoubleBuffered = true;
 
@@ -73,19 +73,21 @@ namespace NaTrainer
             info = new Label { AutoSize = false, Width = 440, Height = 20, Location = new Point(446, 52), TextAlign = ContentAlignment.MiddleRight, ForeColor = Theme.Muted };
 
             // ---- left column ----
-            cLive = new CardPanel { Location = new Point(14, 84), Size = new Size(420, 184) };
-            lOxy = Row(cLive, 40); lThr = Row(cLive, 74); lSpeed = Row(cLive, 108);
-            tOxy = Toggle(cLive, 40); tThr = Toggle(cLive, 74); tSpeed = Toggle(cLive, 108);
-            nSpeed = Num(cLive, 134, 106, 70, 0.1M, 10M, 2M, 2); nSpeed.Increment = 0.25M;
+            cLive = new CardPanel { Location = new Point(14, 84), Size = new Size(420, 232) };
+            lOxy = Row(cLive, 40); lThr = Row(cLive, 70); lJet = Row(cLive, 100); lCargo = Row(cLive, 130); lSpeed = Row(cLive, 160);
+            tOxy = Toggle(cLive, 40); tThr = Toggle(cLive, 70); tJet = Toggle(cLive, 100); tCargo = Toggle(cLive, 130); tSpeed = Toggle(cLive, 160);
+            nSpeed = Num(cLive, 134, 158, 70, 0.1M, 10M, 2M, 2); nSpeed.Increment = 0.25M;
             AddSlot(cLive, 1, "oxygen", 248, 38, delegate { tOxy.Checked = !tOxy.Checked; });
-            AddSlot(cLive, 2, "throw", 248, 72, delegate { tThr.Checked = !tThr.Checked; });
-            AddSlot(cLive, 3, "speed", 248, 106, delegate { tSpeed.Checked = !tSpeed.Checked; });
-            lDev = Row(cLive, 142);
-            AddSlot(cLive, 4, "devtools", 248, 140, delegate { OpenDev(); });
-            bDev = new FlatButton { Width = 48, Location = new Point(358, 140), Font = new Font("Segoe UI", 8.5f) }; cLive.Controls.Add(bDev);
+            AddSlot(cLive, 2, "throw", 248, 68, delegate { tThr.Checked = !tThr.Checked; });
+            AddSlot(cLive, 5, "jet", 248, 98, delegate { tJet.Checked = !tJet.Checked; });
+            AddSlot(cLive, 6, "cargo", 248, 128, delegate { tCargo.Checked = !tCargo.Checked; });
+            AddSlot(cLive, 3, "speed", 248, 158, delegate { tSpeed.Checked = !tSpeed.Checked; });
+            lDev = Row(cLive, 190);
+            AddSlot(cLive, 4, "devtools", 248, 188, delegate { OpenDev(); });
+            bDev = new FlatButton { Width = 48, Location = new Point(358, 188), Font = new Font("Segoe UI", 8.5f) }; cLive.Controls.Add(bDev);
             bDev.Click += delegate { OpenDev(); };
 
-            cMoney = new CardPanel { Location = new Point(14, 280), Size = new Size(420, 124) };
+            cMoney = new CardPanel { Location = new Point(14, 328), Size = new Size(420, 124) };
             money = Num(cMoney, 14, 40, 190, 0, 1000000000000M, 100000M, 0); money.ThousandsSeparator = true;
             bSet = new FlatButton { Primary = true, Width = 96, Location = new Point(214, 38) }; cMoney.Controls.Add(bSet);
             ore = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(14, 82), Width = 140, FlatStyle = FlatStyle.Flat, BackColor = Theme.Bg, ForeColor = Theme.Text };
@@ -95,7 +97,7 @@ namespace NaTrainer
             bSet.Click += delegate { Do("setCredits", (double)money.Value); };
             bAdd.Click += delegate { var k = OreKeys[Math.Max(0, ore.SelectedIndex)]; Do("addOre", int.Parse(k.Split(':')[1]), (double)oreAmt.Value); };
 
-            cTime = new CardPanel { Location = new Point(14, 416), Size = new Size(420, 124) };
+            cTime = new CardPanel { Location = new Point(14, 464), Size = new Size(420, 124) };
             lDay = Row(cTime, 40); lClock = Row(cTime, 82); lColon = new Label { Text = ":", AutoSize = true, ForeColor = Theme.Text, BackColor = Theme.Card };
             nDay = Num(cTime, 84, 38, 90, 1, 9999M, 1M, 0);
             bDay = new FlatButton { Width = 120, Location = new Point(184, 36) }; cTime.Controls.Add(bDay);
@@ -105,7 +107,7 @@ namespace NaTrainer
             bDay.Click += delegate { Do("setDay", (double)nDay.Value); };
             bTime.Click += delegate { Do("setClock", (double)nHour.Value, (double)nMin.Value); };
 
-            cUpg = new CardPanel { Location = new Point(14, 552), Size = new Size(420, 124) };
+            cUpg = new CardPanel { Location = new Point(14, 600), Size = new Size(420, 124) };
             bSkills = Btn(cUpg, 14, 40, TrainerCore.MaxSkills); bToolUps = Btn(cUpg, 218, 40, TrainerCore.MaxToolUps);
             bGear = Btn(cUpg, 14, 80, TrainerCore.MaxGear); bGun = Btn(cUpg, 218, 80, TrainerCore.MaxGun);
 
@@ -146,12 +148,14 @@ namespace NaTrainer
 
             noteLbl = new Label { Location = new Point(450, 552), Size = new Size(436, 56), ForeColor = Theme.Muted };
             diag = new TextBox { Location = new Point(450, 612), Size = new Size(436, 70), Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.Card, ForeColor = Theme.Muted, BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 8.5f) };
-            freeLink = new LinkLabel { UseMnemonic = false, AutoSize = true, MaximumSize = new Size(864, 0), Location = new Point(18, 692), ForeColor = Theme.Muted, LinkColor = Theme.Accent, ActiveLinkColor = Color.White, VisitedLinkColor = Theme.Accent, LinkBehavior = LinkBehavior.HoverUnderline };
+            freeLink = new LinkLabel { UseMnemonic = false, AutoSize = true, MaximumSize = new Size(864, 0), Location = new Point(18, 738), ForeColor = Theme.Muted, LinkColor = Theme.Accent, ActiveLinkColor = Color.White, VisitedLinkColor = Theme.Accent, LinkBehavior = LinkBehavior.HoverUnderline };
             freeLink.LinkClicked += delegate { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(RepoUrl) { UseShellExecute = true }); } catch (Exception) { } };
             Controls.AddRange(new Control[] { title, lang, dot, statusLbl, info, cLive, cMoney, cTime, cUpg, cTools, cStats, noteLbl, diag, freeLink });
 
             tOxy.CheckedChanged += delegate { wantOxy = tOxy.Checked; Do("flag", "oxygen", tOxy.Checked); };
             tThr.CheckedChanged += delegate { wantThr = tThr.Checked; Do("flag", "charges", tThr.Checked); };
+            tJet.CheckedChanged += delegate { wantJet = tJet.Checked; Do("flag", "jet", tJet.Checked); };
+            tCargo.CheckedChanged += delegate { wantCargo = tCargo.Checked; Do("flag", "cargo", tCargo.Checked); };
             tSpeed.CheckedChanged += delegate { wantSpeed = tSpeed.Checked; Do("speed", tSpeed.Checked ? speedVal : 1.0); };
             nSpeed.ValueChanged += delegate { speedVal = (double)nSpeed.Value; if (tSpeed.Checked) Do("speed", speedVal); };
 
@@ -195,7 +199,7 @@ namespace NaTrainer
         {
             cLive.Title = Strings.S("live"); cMoney.Title = Strings.S("money"); cTime.Title = Strings.S("time"); cUpg.Title = Strings.S("upg");
             cTools.Title = Strings.S("tools"); cStats.Title = Strings.S("toolStats");
-            lOxy.Text = Strings.S("oxygen"); lThr.Text = Strings.S("throw"); lSpeed.Text = Strings.S("speed");
+            lOxy.Text = Strings.S("oxygen"); lThr.Text = Strings.S("throw"); lSpeed.Text = Strings.S("speed"); lJet.Text = Strings.S("jet"); lCargo.Text = Strings.S("cargo");
             bSet.Text = Strings.S("set"); bAdd.Text = Strings.S("add"); lDay.Text = Strings.S("day"); lClock.Text = Strings.S("clock");
             bDay.Text = Strings.S("setDay"); bTime.Text = Strings.S("setTime");
             bSkills.Text = Strings.S("skills"); bToolUps.Text = Strings.S("toolups"); bGear.Text = Strings.S("gear"); bGun.Text = Strings.S("gun");
@@ -248,9 +252,11 @@ namespace NaTrainer
                     {   // the page may have been reloaded: re-apply what the user switched on
                         if (wantOxy && !st.Oxygen) core.Run("flag", "oxygen", true);
                         if (wantThr && !st.Charges) core.Run("flag", "charges", true);
+                        if (wantJet && !st.Jet) core.Run("flag", "jet", true);
+                        if (wantCargo && !st.Cargo) core.Run("flag", "cargo", true);
                         if (wantSpeed && Math.Abs(st.Speed - speedVal) > 0.001) core.Run("speed", speedVal);
                     }
-                    string d = DateTime.Now.ToString("HH:mm:ss") + "  pid=" + core.Pid + "  ready=" + core.Ready + "  error=" + lastError + (st != null && st.Ok ? "  phase=" + st.Phase + " rev=" + st.Rev : "");
+                    string d = DateTime.Now.ToString("HH:mm:ss") + "  pid=" + core.Pid + "  ready=" + core.Ready + "  error=" + lastError + (st != null && st.Ok ? "  phase=" + st.Phase + " rev=" + st.Rev : "") + (st != null && st.Ok && (wantJet || wantCargo) ? "\r\nfound: " + (st.Found == "" ? "(none) run keys: " + st.RunKeys : st.Found) : "");
                     if (closing) return;
                     BeginInvoke((Action)(delegate
                     {
