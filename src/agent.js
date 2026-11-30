@@ -6,20 +6,38 @@
   if (globalThis[K]) return 'ready';
   const el = process.mainModule.require('electron');
   const bad = c => !c || (c.isDestroyed && c.isDestroyed()) || /^devtools:/i.test(c.getURL());
-  // Prefer real windows; fall back to any web contents (BrowserView / hidden / not-yet-listed windows).
-  let wcs = el.BrowserWindow.getAllWindows().map(w => w.webContents).filter(c => !bad(c));
-  if (!wcs.length) wcs = el.webContents.getAllWebContents().filter(c => !bad(c) && (!c.getType || c.getType() !== 'webview') && !/^(about:blank)?$/.test(c.getURL()));
-  if (!wcs.length) throw new Error('no game window yet (' + el.webContents.getAllWebContents().map(c => (c.getType ? c.getType() : '?') + ':' + c.getURL().slice(0, 60)).join(' | ') + ')');
-  const wc0 = wcs[0];
-  const dbg = wc0.debugger;
+  // Candidate pages: real windows first (largest visible one first - a tiny splash/overlay window may exist too),
+  // then any other web contents. If the game object is not found in one, we move on to the next.
+  const area = c => { try { const w = el.BrowserWindow.fromWebContents ? el.BrowserWindow.fromWebContents(c) : null; if (!w) return 0; const b = w.getBounds(); return (w.isVisible() ? 1 : 0.01) * b.width * b.height; } catch (e) { return 0; } };
+  const allWc = () => (el.webContents && el.webContents.getAllWebContents) ? el.webContents.getAllWebContents() : el.BrowserWindow.getAllWindows().map(w => w.webContents);
+  let wcs = allWc().filter(c => !bad(c) && (!c.getType || c.getType() !== 'webview') && !/^(about:blank)?$/.test(c.getURL()));
+  wcs.sort((a, b) => area(b) - area(a));
+  if (!wcs.length) throw new Error('no game window yet (' + allWc().map(c => (c.getType ? c.getType() : '?') + ':' + c.getURL().slice(0, 60)).join(' | ') + ')');
+  let ci = 0, wc0 = wcs[0], dbg = wc0.debugger;
   if (!dbg.isAttached()) dbg.attach('1.3');
   // every CDP call gets a timeout, so a busy / reloading page can never leave us hanging forever
   const send = (m, p, ms) => { let to; return Promise.race([dbg.sendCommand(m, p || {}), new Promise((_, rej) => { to = setTimeout(() => rej(new Error('cdp timeout: ' + m)), ms || 10000); })]).finally(() => clearTimeout(to)); };
   const A = { inst: null, tools: null, send, last: '', gen: 0, pend: {}, prog: '' };
-  // page (re)loaded: everything we found is stale, and a running scan must stop
-  if (typeof dbg.on === 'function') dbg.on('message', (ev, method) => {
+  const onMsg = (ev, method) => {   // page (re)loaded: everything we found is stale, and a running scan must stop
     if (method === 'Runtime.executionContextsCleared' || method === 'Page.frameNavigated') { A.gen++; A.inst = null; A.tools = null; A.pend = {}; A.prog = ''; }
-  });
+  };
+  if (typeof dbg.on === 'function') dbg.on('message', onMsg);
+  const tgt = () => (ci + 1) + '/' + wcs.length + ' ' + String(wc0.getURL()).slice(-50);
+  // the game object was not found in this page: try the next candidate (if there is one)
+  A.nextCand = () => {
+    if (wcs.length < 2) return false;
+    try { if (typeof dbg.removeListener === 'function') dbg.removeListener('message', onMsg); dbg.detach(); } catch (e) {}
+    for (let k = 1; k <= wcs.length; k++) {
+      const n = (ci + k) % wcs.length, c = wcs[n];
+      if (bad(c)) continue;
+      ci = n; wc0 = c; dbg = c.debugger;
+      try { if (!dbg.isAttached()) dbg.attach('1.3'); } catch (e) { continue; }
+      if (typeof dbg.on === 'function') dbg.on('message', onMsg);
+      A.gen++; A.inst = null; A.tools = null; A.pend = {}; A.prog = '';
+      return true;
+    }
+    return false;
+  };
 
   // ---- Functions below run INSIDE the game page. For GAME ops `this` is the game object. ----
   const OPS = {
@@ -231,7 +249,7 @@
         if (!A.pend[slot]) {
           const g = A.gen; A.miss = '';
           const pr = scan(isTool ? TOOL_SHAPE : GAME_SHAPE, isTool)
-            .then(id => { if (A.gen !== g) return; A[slot] = id; A.miss = id ? '' : (isTool ? 'tool table' : 'game object') + ' not found (' + A.last + ')'; })
+            .then(id => { if (A.gen !== g) return; A[slot] = id; A.miss = id ? '' : (isTool ? 'tool table' : 'game object') + ' not found (' + A.last + ') page ' + tgt(); if (!id && !isTool) A.nextCand(); })
             .catch(e => { if (A.gen === g) A.miss = 'scan failed: ' + String(e && e.message || e); })
             .then(() => { if (A.gen === g) A.pend[slot] = null; });
           A.pend[slot] = pr;
